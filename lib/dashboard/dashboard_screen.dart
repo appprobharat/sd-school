@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:sd_school/dashboard/student_sidebar.dart';
-
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -48,6 +47,7 @@ class _DashboardScreenState extends State<DashboardScreen> with RouteAware {
   List<dynamic> notices = [];
   List<dynamic> events = [];
   List<dynamic> siblings = [];
+  Map<String, dynamic> dashboardData = {};
 
   @override
   void didChangeDependencies() {
@@ -148,6 +148,9 @@ class _DashboardScreenState extends State<DashboardScreen> with RouteAware {
       notices = data['notices'] ?? [];
       events = data['events'] ?? [];
       siblings = data['siblings'] ?? [];
+      setState(() {
+        dashboardData = data;
+      });
 
       return;
     }
@@ -432,7 +435,6 @@ class _DashboardScreenState extends State<DashboardScreen> with RouteAware {
 
                     if (paymentData != null) {
                       final paymentUrl = paymentData['payment_url']!;
-                      final refNo = paymentData['ref_no']!;
 
                       final webViewResult = await Navigator.push(
                         dashboardContext,
@@ -446,44 +448,26 @@ class _DashboardScreenState extends State<DashboardScreen> with RouteAware {
                       );
 
                       if (webViewResult == 'PAYMENT_COMPLETE') {
-                        final finalStatus = await checkPaymentStatus(
-                          refNo: refNo,
-                        );
+                        if (!dashboardContext.mounted) return;
 
-                        if (finalStatus == 'success') {
-                          ScaffoldMessenger.of(dashboardContext).showSnackBar(
-                            const SnackBar(
-                              content: Text('Payment Successful! ✅'),
-                            ),
-                          );
-                          await fetchDashboardData(context);
-                          Navigator.pop(dashboardContext, true);
-                        } else {
-                          ScaffoldMessenger.of(dashboardContext).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                'Payment Failed. Status Check Failed/Unknown. ❌',
-                              ),
-                            ),
-                          );
-                        }
-                      } else {
                         ScaffoldMessenger.of(dashboardContext).showSnackBar(
                           const SnackBar(
-                            content: Text(
-                              'Payment process failed or was cancelled. ❌',
-                            ),
+                            content: Text('Payment Successful! ✅'),
+                            backgroundColor: Colors.green,
+                          ),
+                        );
+
+                        await fetchDashboardData(dashboardContext);
+                      } else if (webViewResult == 'PAYMENT_FAILED') {
+                        if (!dashboardContext.mounted) return;
+
+                        ScaffoldMessenger.of(dashboardContext).showSnackBar(
+                          const SnackBar(
+                            content: Text('Payment failed or was cancelled. ❌'),
+                            backgroundColor: Colors.red,
                           ),
                         );
                       }
-                    } else {
-                      ScaffoldMessenger.of(dashboardContext).showSnackBar(
-                        const SnackBar(
-                          content: Text(
-                            'Could not initialize payment. Please try again.',
-                          ),
-                        ),
-                      );
                     }
                   },
                 ),
@@ -542,12 +526,6 @@ class _DashboardScreenState extends State<DashboardScreen> with RouteAware {
         debugPrint("❌ initiatePayment: response null");
         return null;
       }
-      debugPrint("📤 SENDING DATA:");
-      debugPrint("beforepay: $beforePay");
-      debugPrint("fine: $fine");
-      debugPrint("amount: $amount");
-      debugPrint("DEBUG: StatusCode → ${response.statusCode}");
-      debugPrint("DEBUG: Body → ${response.body}");
 
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
@@ -573,34 +551,71 @@ class _DashboardScreenState extends State<DashboardScreen> with RouteAware {
 
   Future<String?> checkPaymentStatus({required String refNo}) async {
     try {
+      debugPrint("========== PAYMENT STATUS CHECK ==========");
+      debugPrint("REF NO: $refNo");
+
       final response = await ApiService.get(
         context,
         "/student/payment/status/$refNo",
       );
 
       if (response == null) {
-        debugPrint("❌ checkPaymentStatus: response null");
+        debugPrint("❌ STATUS API RESPONSE NULL");
         return 'error';
       }
 
-      debugPrint("DEBUG: StatusCode → ${response.statusCode}");
-      debugPrint("DEBUG: Body → ${response.body}");
+      debugPrint("STATUS API CODE: ${response.statusCode}");
+      debugPrint("STATUS API BODY: ${response.body}");
 
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-
-        if (data.containsKey('status')) {
-          return data['status'].toString();
-        } else {
-          debugPrint('❌ status key missing');
-          return 'unknown';
-        }
-      } else {
-        debugPrint('❌ checkPaymentStatus failed → ${response.statusCode}');
+      if (response.statusCode != 200) {
+        debugPrint("❌ STATUS API FAILED");
         return 'error';
       }
-    } catch (e) {
-      debugPrint("❌ checkPaymentStatus exception: $e");
+
+      final decoded = jsonDecode(response.body);
+
+      if (decoded is! Map<String, dynamic>) {
+        debugPrint("❌ Invalid JSON response format");
+        return 'unknown';
+      }
+
+      // Check nested response first.
+      final nested = decoded['data'];
+
+      dynamic paymentStatus;
+
+      if (nested is Map<String, dynamic>) {
+        paymentStatus =
+            nested['payment_status'] ??
+            nested['transaction_status'] ??
+            nested['status'];
+      }
+
+      // Check top-level payment status.
+      paymentStatus ??=
+          decoded['payment_status'] ??
+          decoded['transaction_status'] ??
+          decoded['paymentStatus'];
+
+      // Top-level status may represent API success (true),
+      // so use it only when it is a string.
+      paymentStatus ??= decoded['status'] is String ? decoded['status'] : null;
+
+      if (paymentStatus == null) {
+        debugPrint("❌ PAYMENT STATUS FIELD NOT FOUND");
+        debugPrint("FULL RESPONSE: $decoded");
+        return 'unknown';
+      }
+
+      final status = paymentStatus.toString().toLowerCase().trim();
+
+      debugPrint("✅ FINAL PAYMENT STATUS: $status");
+      debugPrint("==========================================");
+
+      return status;
+    } catch (e, stackTrace) {
+      debugPrint("❌ CHECK PAYMENT STATUS ERROR: $e");
+      debugPrint("$stackTrace");
       return 'error';
     }
   }
@@ -782,28 +797,6 @@ class _DashboardScreenState extends State<DashboardScreen> with RouteAware {
                       MaterialPageRoute(builder: (_) => NotificationListPage()),
                     );
                   },
-                ),
-
-                Positioned(
-                  right: -2,
-                  top: -2,
-                  child: Container(
-                    height: 16,
-                    width: 16,
-                    decoration: const BoxDecoration(
-                      color: Colors.red,
-                      shape: BoxShape.circle,
-                    ),
-                    alignment: Alignment.center,
-                    child: const Text(
-                      "3",
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 9,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
                 ),
               ],
             ),
